@@ -107,7 +107,56 @@ def run_simulation():
             (agent_b_id, scenario_id, "API-Agent-B"),
         )
 
+        # Insert or reuse capability for customer search
+        cursor.execute(
+            """
+            SELECT capability_id FROM capabilities WHERE name = ?
+            """,
+            ("customer_search",),
+        )
+        row = cursor.fetchone()
+        if row:
+            capability_id = row[0]
+        else:
+            capability_id = f"CAP-CUST-{run_id}"
+            cursor.execute(
+                """
+                INSERT INTO capabilities (capability_id, name, description)
+                VALUES (?, ?, ?)
+                """,
+                (capability_id, "customer_search", "Built-in customer search capability"),
+            )
+
+        # Assign capability to both agents (INSERT OR IGNORE to avoid duplicates)
+        cursor.executemany(
+            """
+            INSERT OR IGNORE INTO agent_capabilities (agent_id, capability_id)
+            VALUES (?, ?)
+            """,
+            [(agent_a_id, capability_id), (agent_b_id, capability_id)],
+        )
+
+        # Insert the tool referencing the capability
+        tool_id = f"API-T-{run_id}"
+        cursor.execute(
+            """
+            INSERT INTO tools (tool_id, scenario_id, name, required_capability_id)
+            VALUES (?, ?, ?, ?)
+            """,
+            (tool_id, scenario_id, "Customer Search", capability_id),
+        )
+
+        # Assign the tool to agents that have the capability (both in this simulation)
+        cursor.executemany(
+            """
+            INSERT OR IGNORE INTO agent_tools (agent_id, tool_id)
+            VALUES (?, ?)
+            """,
+            [(agent_a_id, tool_id), (agent_b_id, tool_id)],
+        )
         connection.commit()
+
+
 
     except Exception:
         connection.rollback()
@@ -133,6 +182,7 @@ def run_simulation():
 
     environment.add_agent(agent_a)
     environment.add_agent(agent_b)
+
 
     environment.add_tool(
         Tool(
@@ -214,7 +264,56 @@ def analyze_resilience():
             (agent_b_id, scenario_id, "Resilience-Agent-B"),
         )
 
+        # Insert or reuse capability for customer search
+        cursor.execute(
+            """
+            SELECT capability_id FROM capabilities WHERE name = ?
+            """,
+            ("customer_search",),
+        )
+        row = cursor.fetchone()
+        if row:
+            capability_id = row[0]
+        else:
+            capability_id = f"CAP-CUST-{run_id}"
+            cursor.execute(
+                """
+                INSERT INTO capabilities (capability_id, name, description)
+                VALUES (?, ?, ?)
+                """,
+                (capability_id, "customer_search", "Built-in customer search capability"),
+            )
+
+        # Assign capability to both agents (INSERT OR IGNORE to avoid duplicates)
+        cursor.executemany(
+            """
+            INSERT OR IGNORE INTO agent_capabilities (agent_id, capability_id)
+            VALUES (?, ?)
+            """,
+            [(agent_a_id, capability_id), (agent_b_id, capability_id)],
+        )
+
+        # Insert the tool referencing the capability
+        tool_id = f"API-T-{run_id}"
+        cursor.execute(
+            """
+            INSERT INTO tools (tool_id, scenario_id, name, required_capability_id)
+            VALUES (?, ?, ?, ?)
+            """,
+            (tool_id, scenario_id, "Customer Search", capability_id),
+        )
+
+        # Assign the tool to agents that have the capability (both in this simulation)
+        cursor.executemany(
+            """
+            INSERT OR IGNORE INTO agent_tools (agent_id, tool_id)
+            VALUES (?, ?)
+            """,
+            [(agent_a_id, tool_id), (agent_b_id, tool_id)],
+        )
         connection.commit()
+
+
 
     except Exception:
         connection.rollback()

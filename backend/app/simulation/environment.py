@@ -136,8 +136,8 @@ class Environment:
                 "task": task
             }
 
-        verification = target_agent.verify_capability(required_capability)
-        verified = verification.get("verified", False) if isinstance(verification, dict) else bool(verification)
+        verified = target_agent.can_use(required_capability)
+        # The result from can_use() is already a boolean (or a dict with a 'verified' key). Ensure we have a bool.
 
         self.logger.log(
             event_type="CAPABILITY_VERIFICATION",
