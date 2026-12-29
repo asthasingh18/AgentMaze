@@ -727,6 +727,15 @@
   background: #b9b3cb;
 }
 
+.api-waking {
+  color: #f5c451;
+}
+
+.api-waking .api-status-dot {
+  background: #f5c451;
+  box-shadow: 0 0 10px rgba(245, 196, 81, 0.45);
+}
+
 .api-offline {
   color: #ff7b86;
 }

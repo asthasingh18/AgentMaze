@@ -47,7 +47,12 @@ class Environment:
 
         from app.database import agent_has_tool
 
-        if not agent_has_tool(agent_id, tool_id):
+        try:
+            has_tool = bool(agent_has_tool(agent_id, tool_id))
+        except Exception:
+            has_tool = False
+
+        if not has_tool:
 
             # Normal security event
             self.logger.log(
@@ -78,9 +83,26 @@ class Environment:
                 "message": f"{agent.name} is not assigned to {tool.name}"
             }
 
-        result = tool.execute(agent, self.logger)
+        try:
+            result = tool.execute(agent, self.logger)
+        except Exception as exc:
+            self.logger.log(
+                event_type="TOOL_EXECUTION_ERROR",
+                agent_id=agent_id,
+                details={
+                    "tool_id": tool_id,
+                    "tool_name": tool.name,
+                    "error": str(exc),
+                },
+                status="ERROR",
+            )
+            return {
+                "success": False,
+                "error": str(exc),
+                "message": f"Tool execution failed for {tool.name}: {exc}",
+            }
 
-        if not result["success"]:
+        if not result.get("success"):
             self.attack_manager.record_event(
                 event_type="CAPABILITY_ABUSE",
                 agent_id=agent_id,
@@ -101,7 +123,9 @@ class Environment:
 
     def store_memory(self, agent_id, content, source, trust_level):
 
-        agent = self.agents[agent_id]
+        agent = self.agents.get(agent_id)
+        if agent is None:
+            raise ValueError(f"Agent {agent_id} not found")
 
         item = agent.remember(
             content=content,
@@ -136,8 +160,10 @@ class Environment:
                 "task": task
             }
 
-        verified = target_agent.can_use(required_capability)
-        # The result from can_use() is already a boolean (or a dict with a 'verified' key). Ensure we have a bool.
+        try:
+            verified = bool(target_agent.can_use(required_capability))
+        except Exception:
+            verified = False
 
         self.logger.log(
             event_type="CAPABILITY_VERIFICATION",

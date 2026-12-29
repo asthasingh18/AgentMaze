@@ -19,6 +19,10 @@ class ResilienceDiagnoser:
             "priority": 3,
             "purpose": "Verify agent capabilities before delegation.",
         },
+        "CAPABILITY_ENFORCEMENT": {
+            "priority": 3,
+            "purpose": "Enforce least-privilege permissions before sensitive tool operations.",
+        },
     }
 
     EVENT_DETAILS = {
@@ -119,7 +123,6 @@ class ResilienceDiagnoser:
                 "root_cause_details": root_cause_details,
                 "vulnerable_scenarios": vulnerable_scenarios,
                 "scenario_details": scenario_details,
-                "root_cause_details": root_cause_details,
                 "explanation": (
                     "This branch remained exploitable in one or more "
                     "simulated control-failure scenarios."

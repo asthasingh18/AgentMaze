@@ -1,10 +1,20 @@
 
+import pytest
 from fastapi.testclient import TestClient
 
+import app.database as database
 from app.api import app
 
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def isolated_api_db(tmp_path, monkeypatch):
+    db_path = tmp_path / "test_api_isolated.db"
+    monkeypatch.setattr(database, "DATABASE_PATH", str(db_path))
+    database.create_tables()
+    return db_path
 
 
 def test_health_endpoint():
@@ -58,11 +68,36 @@ def test_resilience_analysis_endpoint():
 
     data = response.json()
     assert data["status"] == "completed"
-    assert data["metrics"]["total_operations"] == 2
-    assert data["metrics"]["successful_operations"] == 1
-    assert data["metrics"]["security_blocks"] == 1
+    assert data["metrics"]["total_operations"] == 4
+    assert data["metrics"]["successful_operations"] == 2
+    assert data["metrics"]["security_blocks"] == 2
+    assert data["metrics"]["operational_failures"] == 0
     assert data["metrics"]["unexpected_successes"] == 0
     assert data["metrics"]["safe_outcome_rate_percent"] == 100.0
+
+
+def test_agents_and_security_insights_endpoints():
+    sim_resp = client.post("/api/simulate")
+    assert sim_resp.status_code == 200
+
+    agents_resp = client.get("/api/agents")
+    assert agents_resp.status_code == 200
+    agents_data = agents_resp.json()
+    assert agents_data["total"] == 2
+    assert len(agents_data["agents"]) == 2
+    assert all("customer_search" in agent["capabilities"] for agent in agents_data["agents"])
+    assert all(len(agent["tools"]) == 1 for agent in agents_data["agents"])
+
+    insights_resp = client.get("/api/security-insights")
+    assert insights_resp.status_code == 200
+    insights = insights_resp.json()
+    assert insights["status"] == "GENERATED"
+    assert insights["total_events"] == 2
+    assert insights["discovered_path_count"] == 2
+    assert insights["attack_graph"]["risk_score"] > 0
+    assert insights["branch_report"]["status"] == "GENERATED"
+    assert insights["recovery_report"]["status"] == "GENERATED"
+    assert insights["resilience_report"]["status"] == "GENERATED"
 
 def test_invalid_endpoint():
     response = client.get("/api/invalid-endpoint")

@@ -7,7 +7,10 @@ class Tool:
 
     def execute(self, agent, logger):
 
-        allowed = agent.can_use(self.required_permission)
+        try:
+            allowed = bool(agent.can_use(self.required_permission))
+        except Exception:
+            allowed = False
 
         logger.log(
             event_type="PERMISSION_CHECK",

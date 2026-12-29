@@ -2,7 +2,9 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 
-const API_BASE_URL = "http://127.0.0.1:8000";
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000"
+).replace(/\/+$/, "");
 
 const features = [
   {
@@ -50,6 +52,8 @@ function App() {
   const [attackEvents, setAttackEvents] = useState([]);
   const [attackEventsTotal, setAttackEventsTotal] = useState(0);
   const [attackPaths, setAttackPaths] = useState([]);
+  const [agents, setAgents] = useState([]);
+  const [securityInsights, setSecurityInsights] = useState(null);
 
   const [securityLoading, setSecurityLoading] = useState(true);
   const [securityError, setSecurityError] = useState("");
@@ -68,13 +72,25 @@ function App() {
   const [resilienceData, setResilienceData] = useState(null);
 
 
-  // Check backend connectivity.
+  // Check backend connectivity with automatic wake-up retries (for free-tier cold starts).
   useEffect(() => {
     let isMounted = true;
+    let retryTimer = null;
+    const MAX_ATTEMPTS = 8;
+    const RETRY_DELAY_MS = 5000;
+    const HEALTH_TIMEOUT_MS = 8000;
 
-    async function checkApi() {
+    async function checkApi(attempt = 1) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(
+        () => controller.abort(),
+        HEALTH_TIMEOUT_MS
+      );
+
       try {
-        const response = await fetch(`${API_BASE_URL}/health`);
+        const response = await fetch(`${API_BASE_URL}/health`, {
+          signal: controller.signal,
+        });
 
         if (!response.ok) {
           throw new Error("API unavailable");
@@ -82,15 +98,27 @@ function App() {
 
         const data = await response.json();
 
-        if (isMounted) {
-          setApiStatus(
-            data.status === "healthy" ? "connected" : "offline"
-          );
+        if (!isMounted) return;
+
+        if (data.status === "healthy") {
+          setApiStatus("connected");
+          return;
         }
+        throw new Error("API unhealthy");
       } catch {
-        if (isMounted) {
+        if (!isMounted) return;
+
+        if (attempt < MAX_ATTEMPTS) {
+          setApiStatus("waking");
+          retryTimer = setTimeout(
+            () => checkApi(attempt + 1),
+            RETRY_DELAY_MS
+          );
+        } else {
           setApiStatus("offline");
         }
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
 
@@ -98,25 +126,43 @@ function App() {
 
     return () => {
       isMounted = false;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+      }
     };
   }, []);
 
-  // Reusable loader for attack events and paths.
-  // Called on initial load and after a simulation completes.
+  // Reusable loader for attack events, paths, agents, and security insights.
+  // Called on initial load and after a simulation or resilience run completes.
   async function refreshSecurityData() {
-    const [eventsResponse, pathsResponse] = await Promise.all([
+    const [
+      eventsResponse,
+      pathsResponse,
+      agentsResponse,
+      insightsResponse,
+    ] = await Promise.all([
       fetch(`${API_BASE_URL}/api/attack-events`),
       fetch(`${API_BASE_URL}/api/attack-paths`),
+      fetch(`${API_BASE_URL}/api/agents`),
+      fetch(`${API_BASE_URL}/api/security-insights`),
     ]);
 
-    if (!eventsResponse.ok || !pathsResponse.ok) {
+    if (
+      !eventsResponse.ok ||
+      !pathsResponse.ok ||
+      !agentsResponse.ok ||
+      !insightsResponse.ok
+    ) {
       throw new Error("Unable to load security data.");
     }
 
-    const [eventsData, pathsData] = await Promise.all([
-      eventsResponse.json(),
-      pathsResponse.json(),
-    ]);
+    const [eventsData, pathsData, agentsData, insightsData] =
+      await Promise.all([
+        eventsResponse.json(),
+        pathsResponse.json(),
+        agentsResponse.json(),
+        insightsResponse.json(),
+      ]);
 
     const events = Array.isArray(eventsData)
       ? eventsData
@@ -125,6 +171,10 @@ function App() {
     const paths = Array.isArray(pathsData)
       ? pathsData
       : pathsData.attack_paths ?? pathsData.paths ?? [];
+
+    const agentList = Array.isArray(agentsData?.agents)
+      ? agentsData.agents
+      : [];
 
     setAttackEvents(events);
 
@@ -135,14 +185,30 @@ function App() {
     );
 
     setAttackPaths(paths);
+    setAgents(agentList);
+    setSecurityInsights(insightsData);
     setSecurityError("");
   }
 
-  // Load existing security data when the dashboard opens.
+  // Load existing security data once backend is connected, or show waking/offline state.
   useEffect(() => {
     let isMounted = true;
 
     async function loadInitialSecurityData() {
+      if (apiStatus === "checking" || apiStatus === "waking") {
+        setSecurityLoading(true);
+        setSecurityError("");
+        return;
+      }
+
+      if (apiStatus === "offline") {
+        setSecurityLoading(false);
+        setSecurityError(
+          "Could not load security data. Please check the backend and retry."
+        );
+        return;
+      }
+
       try {
         await refreshSecurityData();
       } catch {
@@ -163,7 +229,7 @@ function App() {
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [apiStatus]);
 
   // Run the backend's existing simulation endpoint.
   async function handleRunSimulation() {
@@ -227,21 +293,42 @@ const handleRunResilienceAnalysis = async () => {
 
   try {
     const response = await fetch(
-      "http://127.0.0.1:8000/api/resilience-analysis",
+      `${API_BASE_URL}/api/resilience-analysis`,
       {
         method: "POST",
       }
     );
 
-    if (!response.ok) {
-      throw new Error(`Request failed with status ${response.status}`);
+    const responseText = await response.text();
+    let data;
+    try {
+      data = responseText ? JSON.parse(responseText) : {};
+    } catch {
+      throw new Error("The resilience API returned an unreadable response.");
     }
 
-    const data = await response.json();
+    if (!response.ok) {
+      throw new Error(
+        data.detail ??
+          data.message ??
+          `Request failed with status ${response.status}`
+      );
+    }
+
     setResilienceData(data);
+
+    try {
+      await refreshSecurityData();
+    } catch {
+      setResilienceError(
+        "Resilience analysis completed, but dashboard data could not refresh."
+      );
+    }
   } catch (error) {
     setResilienceError(
-      error.message || "Unable to run resilience analysis."
+      error instanceof Error
+        ? error.message
+        : "Unable to run resilience analysis."
     );
   } finally {
     setResilienceLoading(false);
@@ -249,13 +336,21 @@ const handleRunResilienceAnalysis = async () => {
 };
 
 
-  // Manually retry loading security data.
+  // Manually retry backend health and security data refresh.
   async function handleRefreshSecurityData() {
     setSecurityLoading(true);
     setSecurityError("");
 
     try {
+      const healthResponse = await fetch(`${API_BASE_URL}/health`);
+      if (healthResponse.ok) {
+        const healthData = await healthResponse.json();
+        if (healthData.status === "healthy") {
+          setApiStatus("connected");
+        }
+      }
       await refreshSecurityData();
+      setApiStatus("connected");
       setSimulationError("");
     } catch {
       setSecurityError(
@@ -266,12 +361,7 @@ const handleRunResilienceAnalysis = async () => {
     }
   }
 
-  // Reset pagination when filters change.
   const [currentPage, setCurrentPage] = useState(1);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [severityFilter, eventSearch]);
 
   // Filter events by severity and search term.
   const filteredEvents = attackEvents.filter((event) => {
@@ -480,9 +570,11 @@ const handleRunResilienceAnalysis = async () => {
           <span className="api-status-dot" />
           {apiStatus === "checking"
             ? "Checking API"
-            : apiStatus === "connected"
-              ? "API Connected"
-              : "API Offline"}
+            : apiStatus === "waking"
+              ? "Waking Backend..."
+              : apiStatus === "connected"
+                ? "API Connected"
+                : "API Offline"}
         </div>
 
         <a className="nav-button" href="#features">
@@ -599,8 +691,10 @@ const handleRunResilienceAnalysis = async () => {
           </div>
 
           {securityLoading ? (
-            <p className="security-message">
-              Loading security data...
+            <p className="security-message" role="status" aria-live="polite">
+              {apiStatus === "waking"
+                ? "Waking up the backend service (free-tier cold start can take up to 50 seconds). Automatically retrying..."
+                : "Loading security data..."}
             </p>
           ) : securityError ? (
             <div className="security-message security-error">
@@ -627,7 +721,24 @@ const handleRunResilienceAnalysis = async () => {
                 <article className="security-stat-card">
                   <span>ATTACK PATHS</span>
                   <strong>{attackPaths.length}</strong>
-                  <small>Paths returned by the API</small>
+                  <small>Saved paths returned by the API</small>
+                </article>
+
+                <article className="security-stat-card">
+                  <span>REGISTERED AGENTS</span>
+                  <strong>{agents.length}</strong>
+                  <small>Agents persisted in SQLite</small>
+                </article>
+
+                <article className="security-stat-card">
+                  <span>GRAPH RISK SCORE</span>
+                  <strong>
+                    {securityInsights?.attack_graph?.risk_score ?? 0}
+                  </strong>
+                  <small>
+                    Level:{" "}
+                    {securityInsights?.attack_graph?.risk_level ?? "LOW"}
+                  </small>
                 </article>
               </div>
 
@@ -747,6 +858,24 @@ const handleRunResilienceAnalysis = async () => {
                       </div>
                     </div>
 
+                    {simulationResult.results && (
+                      <div className="resilience-outcomes">
+                        {Object.entries(simulationResult.results).map(
+                          ([key, outcome]) => (
+                            <div className="resilience-outcome" key={key}>
+                              <strong>{key.replaceAll("_", " ")}</strong>
+                              <span>
+                                {outcome?.success ? "ALLOWED / SUCCESS" : "BLOCKED / DENIED"}
+                              </span>
+                              <p>
+                                {outcome?.message ?? "No details returned."}
+                              </p>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
+
                     <details className="simulation-response-details">
                       <summary>View full simulation response</summary>
                       <pre>
@@ -776,7 +905,9 @@ const handleRunResilienceAnalysis = async () => {
                   <button
                     className="resilience-button"
                     onClick={handleRunResilienceAnalysis}
-                    disabled={resilienceLoading}
+                    disabled={
+                      resilienceLoading || apiStatus !== "connected"
+                    }
                   >
                     {resilienceLoading
                       ? "Analyzing..."
@@ -784,11 +915,17 @@ const handleRunResilienceAnalysis = async () => {
                   </button>
                 </div>
 
+                {apiStatus !== "connected" && (
+                  <p className="simulation-message simulation-error" role="status">
+                    The backend must be connected before resilience analysis can run.
+                  </p>
+                )}
+
                 {resilienceError && (
                   <p className="resilience-error">{resilienceError}</p>
                 )}
 
-                {resilienceData && (
+                {resilienceData && resilienceData.metrics && (
                   <>
                     <div className="resilience-metrics">
                       <div className="resilience-metric">
@@ -830,24 +967,156 @@ const handleRunResilienceAnalysis = async () => {
                     <h3>Scenario Outcomes</h3>
 
                     <div className="resilience-outcomes">
-                      {resilienceData.outcomes.map((outcome) => (
-                        <div
-                          className="resilience-outcome"
-                          key={outcome.scenario}
-                        >
-                          <strong>
-                            {outcome.scenario.replaceAll("_", " ")}
-                          </strong>
-                          <span>
-                            {outcome.category.replaceAll("_", " ")}
-                          </span>
-                          <p>{outcome.message}</p>
-                        </div>
-                      ))}
+                      {Array.isArray(resilienceData.outcomes) &&
+                      resilienceData.outcomes.length > 0 ? (
+                        resilienceData.outcomes.map((outcome) => (
+                          <div
+                            className="resilience-outcome"
+                            key={outcome.scenario}
+                          >
+                            <strong>
+                              {outcome.scenario.replaceAll("_", " ")}
+                            </strong>
+                            <span>
+                              {outcome.category.replaceAll("_", " ")}
+                            </span>
+                            <p>{outcome.message}</p>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="security-message">
+                          No scenario outcomes returned.
+                        </p>
+                      )}
                     </div>
                   </>
                 )}
               </section>
+
+              {/* Backend Security Insights: Risk, Mitigation, Recovery & Resilience */}
+              <div className="security-events-panel">
+                <div className="security-panel-heading">
+                  <div>
+                    <h3>Risk, Mitigation &amp; Recovery Insights</h3>
+                    <p className="attack-path-subtitle">
+                      Live analysis computed by AttackGraph, PathRiskScorer, MitigationEngine, RecoveryEvaluator, and ResilienceAnalyzer.
+                    </p>
+                  </div>
+                  <span>
+                    {securityInsights?.discovered_path_count ?? 0} discovered paths
+                  </span>
+                </div>
+
+                {!securityInsights || securityInsights.status === "NO_PATHS" ? (
+                  <p className="security-message">
+                    No attack path chains have been recorded yet for risk, mitigation, and recovery analysis.
+                  </p>
+                ) : (
+                  <>
+                    <div className="resilience-metrics">
+                      <div className="resilience-metric">
+                        <span>Graph Risk</span>
+                        <strong>
+                          {securityInsights.attack_graph?.risk_score ?? 0} (
+                          {securityInsights.attack_graph?.risk_level ?? "LOW"})
+                        </strong>
+                      </div>
+
+                      <div className="resilience-metric">
+                        <span>Mitigation Effectiveness</span>
+                        <strong>
+                          {securityInsights.branch_report?.effectiveness_percentage ?? 0}%
+                        </strong>
+                      </div>
+
+                      <div className="resilience-metric">
+                        <span>Recovery Status</span>
+                        <strong>
+                          {securityInsights.recovery_report?.overall_status ?? "NOT_TESTED"}
+                        </strong>
+                      </div>
+
+                      <div className="resilience-metric">
+                        <span>Resilience Score</span>
+                        <strong>
+                          {securityInsights.resilience_report?.resilience_percentage ?? 0}%
+                        </strong>
+                      </div>
+                    </div>
+
+                    {Array.isArray(securityInsights.branch_report?.branches) &&
+                      securityInsights.branch_report.branches.length > 0 && (
+                        <div className="resilience-outcomes">
+                          {securityInsights.branch_report.branches.map((branch) => (
+                            <div
+                              className="resilience-outcome"
+                              key={branch.branch}
+                            >
+                              <strong>
+                                Branch {branch.branch}:{" "}
+                                {branch.risk?.risk_level ?? "UNKNOWN"} (Score{" "}
+                                {branch.risk?.score ?? 0})
+                              </strong>
+                              <span>
+                                {branch.mitigation_effectiveness?.effectiveness ?? "NOT_TESTED"}{" "}
+                                · Blocked at:{" "}
+                                {branch.after_retest?.blocked_at ?? "None"}
+                              </span>
+                              <p>
+                                {Array.isArray(branch.attack_sequence)
+                                  ? branch.attack_sequence.join(" → ")
+                                  : ""}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                  </>
+                )}
+              </div>
+
+              {/* Registered Agents & DB-Backed Capabilities */}
+              <div className="security-events-panel">
+                <div className="security-panel-heading">
+                  <div>
+                    <h3>Registered Agents &amp; Permissions</h3>
+                    <p className="attack-path-subtitle">
+                      Database-backed agent capabilities and assigned tools.
+                    </p>
+                  </div>
+                  <span>{agents.length} agents</span>
+                </div>
+
+                {agents.length === 0 ? (
+                  <p className="security-message">
+                    No agents registered in the database yet. Run a simulation or resilience analysis to create agents.
+                  </p>
+                ) : (
+                  <div className="resilience-outcomes">
+                    {agents.slice(0, 6).map((agent) => (
+                      <div className="resilience-outcome" key={agent.agent_id}>
+                        <strong>
+                          {agent.name} ({agent.agent_id})
+                        </strong>
+                        <span>
+                          Scenario: {agent.scenario_id ?? "N/A"} ·{" "}
+                          {String(agent.scenario_status ?? "unknown").toUpperCase()}
+                        </span>
+                        <p>
+                          Capabilities:{" "}
+                          {agent.capabilities?.length
+                            ? agent.capabilities.join(", ")
+                            : "None"}{" "}
+                          · Tools:{" "}
+                          {agent.tools?.length
+                            ? agent.tools.map((t) => t.name).join(", ")
+                            : "None"}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
 
               {/* Severity distribution */}

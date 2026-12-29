@@ -146,3 +146,20 @@ The permissions column contains multiple values in a single cell.
 |---|---|
 | agent_id | Agent ID (FK → Agents, part of composite PK) |
 | tool_id | Tool ID (FK → Tools, part of composite PK) |
+
+---
+
+## Implemented SQLite Schema (`backend/app/database.py`)
+
+`create_tables()` initializes the following 10 tables with `PRAGMA foreign_keys = ON` and a default 10-second connection timeout:
+
+1. `scenarios (scenario_id PK, name, description, created_at, status)`
+2. `agents (agent_id PK, scenario_id FK -> scenarios, name)`
+3. `capabilities (capability_id PK, name, description)`
+4. `agent_capabilities (agent_id FK -> agents, capability_id FK -> capabilities, PK(agent_id, capability_id))`
+5. `tools (tool_id PK, scenario_id FK -> scenarios, name, required_capability_id FK -> capabilities)`
+6. `agent_tools (agent_id FK -> agents, tool_id FK -> tools, PK(agent_id, tool_id))`
+7. `attack_events (event_id PK, timestamp, event_type, agent_id FK -> agents, description, severity, source, target)`
+8. `event_dependencies (parent_event_id FK -> attack_events, child_event_id FK -> attack_events, relation, PK(parent_event_id, child_event_id))`
+9. `attack_paths (path_id PK, created_at, risk_level, description)`
+10. `attack_path_events (path_id FK -> attack_paths, event_id FK -> attack_events, event_order, PK(path_id, event_order))`
